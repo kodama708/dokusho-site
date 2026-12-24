@@ -13,9 +13,18 @@ const put=async ops=>{const t=(await dbP).transaction(['kv','photos'],'readwrite
 // 記録の形：books の1冊は id・isbn・t 題名・k 題名の読み・a 著者（、区切り）・ak 最初の著者の読み・p 出版社・s 棚（want unread read done）
 // days 読んだ日・ink 日ごとのハンコ（c 色 r 傾き s かすれ o 濃さ）・page 今のページ・total 全ページ・done 読み終えた日（''は不明、null はまだ）
 // sr 手で付けたシリーズ名・img Google の表紙・ph 自分で撮った表紙の写真 id・was と prev 今日のハンコを取り消すための控え
-let books=[],front=null,cfg={gkey:''},ready=false,last='',queue=Promise.resolve();
-const state=()=>({v:1,books,ink,sort,front:front?.id||''});
-function save(){if(!ready)return;const s=state(),j=JSON.stringify(s);if(j===last)return;last=j;const v=JSON.parse(j);queue=queue.then(()=>put([['kv','state',v]])).then(()=>{$('warn').hidden=true},e=>{console.warn(e);last='';$('warn').hidden=false})}
+let books=[],front=null,cfg={gkey:'',token:'',repo:'kodama708/dokusho-data',who:'main'},ready=false,last='',queue=Promise.resolve();
+// u は本を直した時刻（控えと合わせるとき、新しいほうを残す）。del は消した本。bk は控えの管理：rev 今の版・done 控え済みの版・sha 控えの目印・up 送った写真・at 最後に控えた時刻
+let del={},bk={rev:0,done:0,sha:null,up:{},at:0};const snap=new Map(),bj=b=>JSON.stringify({...b,u:0});
+const state=()=>({v:1,books,del,ink,sort,front:front?.id||''});
+function save(){
+ if(!ready)return;let ch=false;const ids=new Set(books.map(b=>b.id));
+ for(const b of books){const x=bj(b);if(snap.get(b.id)!==x){b.u=Date.now();snap.set(b.id,x);ch=true}}
+ for(const id of[...snap.keys()])if(!ids.has(id)){snap.delete(id);del[id]=Date.now();ch=true}
+ const j=JSON.stringify(state());if(j===last)return;last=j;if(ch)bk.rev++;
+ const v=JSON.parse(j),m={...bk,up:{...bk.up}};queue=queue.then(()=>put([['kv','state',v],['kv','bk',m]])).then(()=>{$('warn').hidden=true},e=>{console.warn(e);last='';$('warn').hidden=false});
+ if(ch){status();later()}
+}
 const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 
 // ---------- 表紙 ----------
@@ -130,7 +139,7 @@ function draw(){
  $('days').innerHTML=h;fill();save();
 }
 const show=(h,full)=>{if($('ov').hidden)opener=document.activeElement;$('card').className='card'+(full?' full':'');$('card').innerHTML=h;$('ov').hidden=false;if(!h.includes('id="cam"'))stopCam();fill();save()};
-const close=()=>{stopCam();$('ov').hidden=true;$('card').innerHTML='';cur=null;mode='';form=null;draw();opener?.isConnected&&opener.focus()};
+const close=()=>{stopCam();$('ov').hidden=true;$('card').innerHTML='';cur=null;mode='';form=null;draw();if(hold||left())later();opener?.isConnected&&opener.focus()};
 const top=(t,x='')=>`<div class="top"><h2>${t}</h2>${x}<button data-do="close" aria-label="閉じる">×</button></div>`;
 function drawCard(){
  const b=cur,has=b.days.includes(today()),days=[...b.days].sort();
@@ -244,6 +253,56 @@ async function fromPhoto(file){
   say(low?'上の段のバーコード（978…）が写るように撮ってください。':'バーコードを読めませんでした。明るい所で、大きく写してください。');
  }catch(e){console.warn(e);say('この写真は読み込めませんでした。')}
 }
+
+// ---------- 控え（GitHub の非公開の場所） ----------
+const b64=t=>{const b=new TextEncoder().encode(t);let o='';for(let i=0;i<b.length;i+=32768)o+=String.fromCharCode.apply(null,b.subarray(i,i+32768));return btoa(o)};
+const unb64=t=>new TextDecoder().decode(Uint8Array.from(atob(t),c=>c.charCodeAt(0)));
+const at=f=>(cfg.who==='test'?'test/':'')+f;
+const api=(q,o={})=>fetch(`https://api.github.com/repos/${cfg.repo}${q}`,{cache:'no-store',signal:AbortSignal.timeout?.(30000),...o,headers:{Authorization:`Bearer ${cfg.token}`,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}});
+const why=q=>q.status===401?'控えの鍵が使えません。期限が切れたか、写し間違いかもしれません。':q.status===403||q.status===404?'控えの鍵の許可が足りないようです。':`控えに失敗しました（${q.status}）。あとでもう一度試します。`;
+class Say extends Error{}
+async function readGh(f){const q=await api(`/contents/${at(f)}?t=${Date.now()}`);if(q.status===404)return{sha:null,raw:''};if(!q.ok)throw new Say(why(q));let j=await q.json();const sha=j.sha;
+ if(!j.content&&j.size){const z=await api(`/git/blobs/${sha}`);if(!z.ok)throw new Say(why(z));j=await z.json()}return{sha,raw:(j.content||'').replace(/\n/g,'')}}
+const writeGh=(f,content,message,sha)=>api(`/contents/${at(f)}`,{method:'PUT',body:JSON.stringify({message,content,...(sha?{sha}:{})})});
+const packBk=()=>JSON.stringify({version:1,books:[...books].sort((a,b)=>a.id<b.id?-1:1),del},null,1);
+const whole=b=>({k:'',a:'',ak:'',p:'',isbn:'',img:'',page:0,total:0,done:null,u:0,...b,t:String(b.t||''),days:b.days||[],ink:b.ink||{}});
+// 控えと合わせる。同じ本は新しいほうを残す。片方が空でも、もう片方は消えない。変わったら true
+function merge(o){
+ let ch=false;for(const[k,v]of Object.entries(o.del||{}))if(!(del[k]>=v)){del[k]=v;ch=true}
+ const my=new Map(books.map(b=>[b.id,b]));
+ for(const x of(o.books||[]).map(whole)){const b=my.get(x.id);if(!b){books.push(x);ch=true}else if(x.u>(b.u||0)){for(const k in b)delete b[k];Object.assign(b,x);ch=true}}
+ const n=books.length;books=books.filter(b=>!(del[b.id]>=(b.u||0)));if(n!==books.length)ch=true;
+ snap.clear();for(const b of books)snap.set(b.id,bj(b));return ch;
+}
+const photoIds=()=>new Set(books.map(b=>b.ph).filter(Boolean));
+const keepBk=()=>{const v=JSON.parse(JSON.stringify(state())),m={...bk,up:{...bk.up}};last=JSON.stringify(state());queue=queue.then(()=>put([['kv','state',v],['kv','bk',m]])).then(()=>{$('warn').hidden=true},e=>{last='';$('warn').hidden=false;throw e});const q=queue;queue=queue.catch(()=>{});return q};
+let syncing=false,again=false,hold=false,bkErr='',timer;
+const later=(ms=4000)=>{clearTimeout(timer);timer=setTimeout(sync,ms)};
+const left=()=>bk.rev!==bk.done||[...photoIds()].some(x=>!bk.up[x]);
+async function sync(){
+ clearTimeout(timer);if(!ready)return false;if(!cfg.token||!navigator.onLine){status();return false}if(syncing){again=true;return false}
+ syncing=true;hold=false;bkErr='';status();let ok=false;
+ try{
+  for(const id of photoIds())if(!bk.up[id]){const v=await get('photos',id);if(!v)continue;const q=await writeGh(`photos/${id}.jpg`,v.split(',')[1],'表紙の写真の控え');if(!q.ok&&q.status!==422)throw new Say(why(q));bk.up[id]=1;await keepBk()}
+  for(let i=0;;i++){
+   const q=await readGh('books.json');
+   if(q.raw&&q.sha!==bk.sha){let o;try{o=JSON.parse(unb64(q.raw));if(!Array.isArray(o.books))throw 0}catch{throw new Say('控えの中身を読めませんでした。上書きせずに止めています。')}
+    if(cur||form||cam){hold=true;break} // 本を開いている間は、中身を入れ替えない
+    if(merge(o))draw();bk.rev++}
+   const rev=bk.rev;if(q.sha&&q.sha===bk.sha&&bk.done===rev){ok=true;break}
+   const t=packBk();if(q.raw&&unb64(q.raw).trim()===t){bk.sha=q.sha;bk.done=rev;ok=true;break}
+   const w=await writeGh('books.json',b64(t+'\n'),'読書記録の控え',q.sha);if((w.status===409||w.status===422)&&i<2)continue;if(!w.ok)throw new Say(why(w));
+   bk.sha=(await w.json()).content?.sha||null;bk.done=rev;ok=true;break;
+  }
+  if(ok){let got=false;for(const id of photoIds())if(!await get('photos',id)){const q=await readGh(`photos/${id}.jpg`);if(!q.raw)continue;await put([['photos',id,'data:image/jpeg;base64,'+q.raw]]);bk.up[id]=1;got=true}
+   bk.at=Date.now();await keepBk();if(got&&$('ov').hidden)draw()}
+ }catch(e){console.warn(e);bkErr=e instanceof Say?e.message:'ネットにつながりませんでした。あとでもう一度試します。'}
+ syncing=false;status();if(again){again=false;later()}else if(bkErr)later(60000);return ok;
+}
+const bkText=()=>{const d=new Date(bk.at);return bkErr||(!cfg.token?'まだ控えていません。記録は、このスマホの中だけにあります。':bk.at?`最後に控えたのは、${d.getMonth()+1}月${d.getDate()}日 ${d.getHours()}:${String(d.getMinutes()).padStart(2,'0')} です。`:'まだ控えていません。')};
+function status(){
+ const t=!cfg.token?'控えなし':syncing?'控え中…':bkErr?'控えできません':left()?'控え待ち':'控えOK';$('bk').textContent=t;$('bk').classList.toggle('bad',!cfg.token||!!bkErr);if($('bm')&&!syncing)$('bm').textContent=bkText();
+}
 function drawDay(k){const[,m,d]=k.split('-'),on=books.filter(b=>b.days.includes(k)),off=books.filter(b=>b.s==='read'&&!b.days.includes(k));
  show(top(`${+m}月${+d}日`)+`<div class="scr">${on.map(b=>`<button class="li" data-open="${books.indexOf(b)}"><span>${cov(b)}</span><span>${esc(b.t)}<small>${b.done===k?'この日に読了':'読んだ'}</small></span></button>`).join('')||'<p>この日の記録はありません。</p>'}${off.map(b=>`<button class="li" data-late="${books.indexOf(b)}" data-k="${k}"><span style="opacity:.45">${cov(b)}</span><span>${esc(b.t)}<small>押し忘れたら、ここを押して足す</small></span></button>`).join('')}</div>`)}
 const same=(t,a)=>books.find(b=>nm(b.t)===nm(t)&&(!a||!b.a||nm(lead(b))===nm(a.split('、')[0])));
@@ -273,7 +332,14 @@ const DO={close,
  undo(){const b=cur;b.days=b.days.filter(k=>k!==today());b.page=b.prev??before;b.s=b.was||b.s;delete b.was;delete b.ink?.[today()];open(b);draw()},
  fin(){const b=cur;b.s='done';b.done=[...b.days].sort().pop();if(b.page>b.total&&b.total)b.total=b.page;else if(b.total)b.page=b.total;delete b.was;mode='';tab='done';fresh=false;drawCard();draw()},
  total(){mode='total';buf='';drawCard()},tdone(){open(cur)},
- menu(){show(top('設定')+`<div class="scr"><label>Google の鍵（表紙とページ数を取るため）<input id="gk" type="password" autocomplete="off" spellcheck="false" value="${esc(cfg.gkey)}"></label><p id="gm" role="status">${cfg.gkey?'鍵は入っています。':'まだ入っていません。'}このスマホの中だけに置きます。</p><button class="big" data-do="gsave">鍵を保存して確かめる</button><button class="lnk" data-do="gal">12か月のハンコを見る</button><p class="note">記録は、このスマホの中にあります。控えはまだ取っていません（次の版で入ります）。ホーム画面のアイコンを消すと、記録も消えます。</p></div>`)},
+ menu(){show(top('設定')+`<div class="scr"><h3>控え</h3><p id="bm" role="status">${esc(bkText())}</p>${cfg.token?`<button class="big" data-do="bnow">いま控える</button><p>置き場所：${cfg.who==='test'?'おためし':'本番'}　本 ${books.length}冊</p><button class="lnk" data-do="bdel">控えの鍵を消す</button>`:`<label>控えの鍵<input id="bt" type="password" autocomplete="off" spellcheck="false"></label><div>${seg('who',cfg.who,[['main','本番'],['test','おためし']])}</div><p class="note">ためしに使うスマホは「おためし」にします。本番の記録と混ざりません。</p><button class="big" data-do="bset">控えをつなぐ</button>`}
+ <h3>表紙とページ数</h3><label>Google の鍵<input id="gk" type="password" autocomplete="off" spellcheck="false" value="${esc(cfg.gkey)}"></label><p id="gm" role="status">${cfg.gkey?'鍵は入っています。':'まだ入っていません。'}</p><button class="big" data-do="gsave">鍵を保存して確かめる</button>
+ <h3>そのほか</h3><button class="lnk" data-do="gal">12か月のハンコを見る</button><p class="note">鍵は、このスマホの中だけに置きます。ホーム画面のアイコンを消すと、スマホの中の記録も消えます。控えがあれば、鍵を入れ直すと戻ります。</p></div>`)},
+ async bnow(){$('bm').textContent='控えています…';const ok=await sync();if($('bm')){$('bm').textContent=ok?'控えました。'+bkText():navigator.onLine?bkText():'ネットにつながっていません。'}},
+ async bset(){const k=$('bt').value.trim(),m=t=>{if($('bm'))$('bm').textContent=t};if(!k)return m('鍵を入れてください。');if(syncing)return;const old=cfg.token;cfg.token=k;m('つないでいます…');
+  try{const q=await api('');if(!q.ok)throw new Say(why(q));const o=await q.json();if(!o.private)throw new Say('控えの置き場所が公開になっています。非公開にしてから、つないでください。')}catch(e){cfg.token=old;return m(e instanceof Say?e.message:'ネットにつながりませんでした。')}
+  bk={rev:bk.rev+1,done:0,sha:null,up:{},at:0};await put([['kv','cfg',{...cfg}],['kv','bk',{...bk}]]).catch(()=>{});const ok=await sync();if(ok&&$('bm')){DO.menu();$('bm').textContent=`つながりました。本 ${books.length}冊を控えています。`}},
+ async bdel(){if(syncing)return;cfg.token='';bkErr='';await put([['kv','cfg',{...cfg}]]).catch(()=>{});status();DO.menu()},
  async gsave(){const k=$('gk').value.trim(),m=t=>{if($('gm'))$('gm').textContent=t};cfg.gkey=k;try{await put([['kv','cfg',{...cfg}]])}catch{return m('保存できませんでした。')}if(!k)return m('鍵を消しました。');m('確かめています…');
   try{const g=await google('9784167911300',k);m(g?.img?'使えます。表紙とページ数を自動で入れます。':'つながりましたが、表紙が見つかりませんでした。')}catch(e){m(e.code===400||e.code===403?'この鍵では使えませんでした。写し間違いがないか見てください。':e.code===429?'今日は使える回数を超えました。明日また使えます。':'確かめられませんでした。電波のよい所で試してください。')}}};
 document.addEventListener('click',e=>{
@@ -284,23 +350,25 @@ document.addEventListener('click',e=>{
  else if(d.ink){ink=+d.ink;inkOpen=false;drawCard()}
  else if(d.sort){sort=d.sort;draw();$('shelf').scrollTop=0}else if(d.sr)$('sr').value=d.sr;
  else if(d.fs){keep();form.s=d.fs;const y=document.querySelector('.scr').scrollTop;drawForm();document.querySelector('.scr').scrollTop=y}
+ else if(d.who){cfg.who=d.who;for(const x of document.querySelectorAll('[data-who]'))x.setAttribute('aria-pressed',x===t)}
  else if(d.sm){scanMode=d.sm;drawScan()}else if(d.sto){scanTo=d.sto;for(const x of document.querySelectorAll('[data-sto]'))x.setAttribute('aria-pressed',x===t)}
  else if(t.id==='fopen'){find=true;fq=$('fq').value='';draw();$('fq').focus()}else if(t.id==='fx'){find=false;draw()}
  else if(t.id==='nS'){view='S';find=false;draw()}else if(t.id==='nC'){view='C';draw()}
  else if(t.id==='nA'){form=blank();drawForm()}
  else if(t.id==='prev'||t.id==='next'){mon.setMonth(mon.getMonth()+(t.id==='next'?1:-1));draw()}
- else if(t.id==='menu')DO.menu();
+ else if(t.id==='menu'||t.id==='bk')DO.menu();
 });
 $('fq').addEventListener('input',e=>{fq=e.target.value;draw();$('shelf').scrollTop=0});$('fq').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing)e.target.blur()});
 document.addEventListener('change',async e=>{const i=e.target,f=i.files?.[0];if(!f)return;const id=i.id;i.value='';if(id==='spic')return fromPhoto(f);
  const say2=m=>{const p=$('fe')||$('ee');if(p)p.textContent=m};
  try{const d=shrink(await readImg(f));if(id==='fpic'){keep();form.data=d;drawForm()}else if(id==='epic'&&cur){const b=cur,old=b.ph,n=newId();await put([['photos',n,d],...(old?[['photos',old,undefined]]:[])]);photos.set(n,d);photos.delete(old);b.ph=n;draw();DO.edit()}}catch(x){console.warn(x);say2('この写真は読み込めませんでした。別の写真で試してください。')}});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){if(cam){stopCam();$('cam')?.classList.add('off');say('カメラを止めました。「バーコードを読む」をもう一度開いてください。')}}else if(ready&&$('ov').hidden)draw()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(cam){stopCam();$('cam')?.classList.add('off');say('カメラを止めました。「バーコードを読む」をもう一度開いてください。')}}else if(ready){if($('ov').hidden)draw();sync()}});
+addEventListener('online',()=>sync());addEventListener('offline',()=>status());
 document.addEventListener('keydown',e=>{if($('ov').hidden||e.target.matches('input')&&e.key!=='Escape')return;if(e.key==='Escape')close();else if(mode&&/^\d$/.test(e.key))type(e.key);else if(mode&&e.key==='Backspace')type('x')});
 (async()=>{
- try{const[s,c]=await Promise.all([get('kv','state'),get('kv','cfg')]);if(c)cfg={...cfg,...c};
-  if(s){books=(s.books||[]).map(b=>({k:'',a:'',ak:'',p:'',isbn:'',img:'',page:0,total:0,done:null,...b,days:b.days||[],ink:b.ink||{}}));ink=INK[s.ink]?s.ink:0;sort=s.sort==='by'?'by':'kana';front=books.find(b=>b.id===s.front)||null;last=JSON.stringify(state())}
-  if(books.length&&!books.some(b=>b.s==='unread'))tab=books.some(b=>b.s==='done')?'done':'want';ready=true;draw();navigator.storage?.persist?.().catch(()=>{});
+ try{const[s,c,m]=await Promise.all([get('kv','state'),get('kv','cfg'),get('kv','bk')]);if(c)cfg={...cfg,...c};if(m)bk={...bk,...m};
+  if(s){books=(s.books||[]).map(whole);del=s.del||{};for(const b of books)if(b.u)snap.set(b.id,bj(b));ink=INK[s.ink]?s.ink:0;sort=s.sort==='by'?'by':'kana';front=books.find(b=>b.id===s.front)||null;last=JSON.stringify(state())}
+  if(books.length&&!books.some(b=>b.s==='unread'))tab=books.some(b=>b.s==='done')?'done':'want';ready=true;draw();status();sync();navigator.storage?.persist?.().catch(()=>{});
  }catch(e){console.warn(e);$('hero').innerHTML='<p class="none">記録を読み込めませんでした。アプリを閉じて、開き直してください。</p>'}
 })();
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});

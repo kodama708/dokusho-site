@@ -1,5 +1,5 @@
 // 電波がなくても開けるようにするファイル。画面は新しいものを優先し、表紙は一度見たものを使い回す
-const C='dokusho-v1',V='dokusho-covers',SHELL=['./','index.html','style.css','app.js','icon-180.png','manifest.webmanifest'];
+const C='dokusho-v2',V='dokusho-covers',SHELL=['./','index.html','style.css','app.js','icon-180.png','manifest.webmanifest'];
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(SHELL)))});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x.startsWith('dokusho-')&&x!==C&&x!==V).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
