@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<title>本の情報の確認ページ</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:640px;padding:20px 16px 40px;font:16px/1.6 sans-serif;background:#f6ebd0;color:#33210f}
+h1{font-size:22px;margin:0 0 8px}input,button{font:inherit;width:100%;height:48px;border-radius:10px;padding:0 12px}
+input{border:1px solid #b79f6d;background:#fffaf0;margin:4px 0 10px}button{border:0;background:#bd2f2a;color:#fff;font-weight:700}button:disabled{opacity:.5}
+#sum{font-weight:700;margin:16px 0}.b{display:flex;gap:14px;padding:12px 0;border-top:1px solid #d8c69c}.b img,.b .no{width:80px;min-height:112px;flex:none;background:#e6d6ae;object-fit:contain}
+.b .no{display:grid;place-items:center;font-size:13px}.b div:last-child{flex:1;min-width:0;overflow-wrap:anywhere;font-size:15px}.b strong{display:block}
+</style></head><body>
+<h1>本の情報の確認ページ</h1>
+<p>Google の鍵を入れて「試す」を押すと、小説4冊の情報が取れるかを確かめます。鍵はこの場で使うだけで、どこにも保存しません。</p>
+<form id="f"><label for="key">Google の鍵</label><input id="key" type="password" autocomplete="off" spellcheck="false"><button id="go">試す</button></form>
+<p id="sum" role="status"></p><div id="out"></div>
+<script>
+{
+const ISBN=['9784062748681','9784167911300','9784101006055','9784915512377'];
+const $=i=>document.getElementById(i),el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
+const pic=(src,cors)=>new Promise(r=>{const i=new Image();if(cors)i.crossOrigin='anonymous';i.onload=()=>r(i.naturalWidth>1?i:null);i.onerror=()=>r(null);i.src=src;setTimeout(()=>r(null),10000)});
+const get=async u=>{const r=await fetch(u),j=await r.json().catch(()=>({}));if(!r.ok)throw Error(`${r.status} ${j.error?.message||''}`);return j};
+$('f').addEventListener('submit',async e=>{
+ e.preventDefault();const key=$('key').value.trim();if(!key){$('sum').textContent='鍵を入れてください。';return}
+ $('go').disabled=true;$('out').replaceChildren();$('sum').textContent='調べています…';
+ let cover=0,page=0,open=0,save=0,err='';
+ for(const n of ISBN){
+  const row=el('div',null,'b'),box=el('div');let img=null;
+  try{
+   const o=(await get('https://api.openbd.jp/v1/get?isbn='+n))[0];
+   if(o){open++;box.append(el('strong',o.summary.title),el('span',`${o.summary.author}／${o.summary.publisher}`),el('br'),el('span','読み：'+(o.onix?.DescriptiveDetail?.TitleDetail?.TitleElement?.TitleText?.collationkey||'なし')),el('br'))}
+   else box.append(el('strong',n),el('span','openBD：なし'),el('br'));
+  }catch(x){box.append(el('strong',n),el('span','openBD：'+x.message),el('br'))}
+  try{
+   const g=await get(`https://www.googleapis.com/books/v1/volumes?q=isbn:${n}&country=JP&key=${encodeURIComponent(key)}`),v=(g.items||[]).map(i=>i.volumeInfo);
+   const p=v.find(i=>i.pageCount)?.pageCount,t=v.find(i=>i.imageLinks)?.imageLinks,u=(t?.thumbnail||t?.smallThumbnail||'').replace(/^http:/,'https:');
+   if(p)page++;if(u){img=await pic(u);if(img){cover++;if(await pic(u+'&c=1',true))save++}}
+   box.append(el('span',`Google：${v.length}件／ページ数 ${p||'なし'}／表紙 ${img?`あり（${img.naturalWidth}×${img.naturalHeight}）`:u?'読み込めない':'なし'}`));
+  }catch(x){err=x.message.replaceAll(key,'（鍵）');box.append(el('span','Google：'+err))}
+  row.append(img||el('div','表紙なし','no'),box);$('out').append(row);
+ }
+ $('sum').textContent=`題名など ${open}／4　表紙 ${cover}／4　ページ数 ${page}／4　表紙の保存 ${save}／4`+(err?'　※エラーあり':'');$('go').disabled=false;
+});
+}
+</script></body></html>
