@@ -308,8 +308,8 @@ let rm=null;
 function askRm(b,k,from){const[,m,d]=k.split('-');rm={b,k,from};cur=b;mode='';lateK='';
  show(top('ハンコを取り消す')+`<div class="scr"><div class="rm"><span>${cov(b)}</span>${hanko(k,b.done===k,b.ink[k]||inkOf(b,k,0))}</div><p>「${esc(b.t)}」の、${+m}月${+d}日のハンコを取り消しますか？ページ数はそのまま残ります。${b.done===k?'読み終えた日も変わります。':''}</p><div class="two ask2"><button data-do="rmno">やめる</button><button class="del" data-do="rmok">取り消す</button></div></div>`)}
 const rmBack=()=>{const{b,k,from}=rm;rm=null;if(from==='day'){cur=null;draw();drawDay(k)}else{draw();open(b)}};
-function drawDay(k){const[,m,d]=k.split('-'),on=books.filter(b=>b.days.includes(k)),off=books.filter(b=>b.s==='read'&&!b.days.includes(k));
- show(top(`${+m}月${+d}日`)+`<div class="scr">${on.map(b=>`<div class="dr"><button class="li" data-open="${books.indexOf(b)}"><span>${cov(b)}</span><span>${esc(b.t)}<small>${b.done===k?'この日に読了':'読んだ'}</small></span></button><button class="lnk" data-rm="${books.indexOf(b)}" data-k="${k}">取り消す</button></div>`).join('')||'<p>この日の記録はありません。</p>'}${off.map(b=>`<button class="li" data-late="${books.indexOf(b)}" data-k="${k}"><span style="opacity:.45">${cov(b)}</span><span>${esc(b.t)}<small>押し忘れたら、ここを押して足す</small></span></button>`).join('')}</div>`)}
+function drawDay(k,all){const[,m,d]=k.split('-'),on=books.filter(b=>b.days.includes(k)),rd=books.filter(b=>b.s==='read'&&!b.days.includes(k)),etc=books.filter(b=>(b.s==='unread'||b.s==='done')&&!b.days.includes(k)).sort((x,y)=>(x.s==='done')-(y.s==='done')||byT(x,y)),off=all||!rd.length&&!on.length?[...rd,...etc]:rd,more=off===rd&&etc.length;
+ show(top(`${+m}月${+d}日`)+`<div class="scr">${on.map(b=>`<div class="dr"><button class="li" data-open="${books.indexOf(b)}"><span>${cov(b)}</span><span>${esc(b.t)}<small>${b.done===k?'この日に読了':'読んだ'}</small></span></button><button class="lnk" data-rm="${books.indexOf(b)}" data-k="${k}">取り消す</button></div>`).join('')||'<p>この日の記録はありません。</p>'}${off.map(b=>`<button class="li" data-late="${books.indexOf(b)}" data-k="${k}"><span style="opacity:.45">${cov(b)}</span><span>${esc(b.t)}<small>${b.s==='read'?'':ST.find(x=>x[0]===b.s)[1]+'の棚　'}この日に読んだら、押して足す</small></span></button>`).join('')}${more?`<button class="lnk" data-more="${k}">ほかの本から選ぶ</button>`:''}</div>`)}
 const same=(t,a)=>books.find(b=>nm(b.t)===nm(t)&&(!a||!b.a||nm(lead(b))===nm(a.split('、')[0])));
 function drawDup(b,n=''){const w=b.s==='want';if(n&&!form)form={...blank(),isbn:n};show(top(w?'買いたい本に入っています':'もう持っています')+`<div class="scr"><button class="li" data-open="${books.indexOf(b)}"><span>${cov(b)}</span><span>${esc(b.t)}<small>${esc(b.a)}　${ST.find(x=>x[0]===b.s)[1]}の棚</small></span></button>${w?`<button class="big" data-do="got">買った（未読の棚へ）</button>`:`<button class="big" data-do="close">わかった</button>`}<button class="lnk" data-do="force">それでも追加する</button></div>`)}
 let dup=null;
@@ -324,7 +324,7 @@ const DO={close,
  unpic(){const b=cur,id=b.ph;delete b.ph;photos.delete(id);put([['photos',id,undefined]]).catch(()=>{});draw();DO.edit()},
  async again2(){const b=cur;$('ee').textContent='調べています…';if(!cfg.gkey){$('ee').textContent='先に、右上の「≡」で Google の鍵を入れてください。';return}
   try{const g=await google(b.isbn);if(cur!==b||!$('ee'))return;if(!g||!(g.img||g.total)){$('ee').textContent='この本の表紙とページ数は見つかりませんでした。';return}if(g.img)b.img=g.img;if(g.total&&!b.total)b.total=g.total;draw();DO.edit();$('ee').textContent='取り直しました。'}catch{if($('ee'))$('ee').textContent='取れませんでした。電波のよい所で試してください。'}},
- unfin(){const b=cur;b.s='read';b.done=null;front=b;tab='read';close()}, shelve(){cur.s='unread';delete cur.was;tab='unread';close()},
+ unfin(){const b=cur;b.s='read';b.done=null;b.page=b.pf??0;delete b.pf;front=b;tab='read';close()}, shelve(){cur.s='unread';delete cur.was;tab='unread';close()},
  ask(){const n=cur.days.length;$('eq').outerHTML=`<div id="eq" class="ask"><p>「${esc(cur.t)}」を消しますか？${n?`押したハンコ${n}個も消えて、`:''}元には戻せません。</p><div class="two"><button data-do="edit">やめる</button><button class="del" data-do="del">消す</button></div></div>`;$('eq').scrollIntoView({block:'end'})},
  del(){const id=cur.ph;books.splice(books.indexOf(cur),1);if(id){photos.delete(id);put([['photos',id,undefined]]).catch(()=>{})}close()},
  again(){cur.s='read';front=cur;draw();open(cur)},
@@ -334,8 +334,8 @@ const DO={close,
  async add(){keep();const f=form;if(!f.t){$('fe').textContent='タイトルを入れてください。';$('ft').focus();return}dup=!f.force&&same(f.t,f.a);if(dup)return drawDup(dup);if(f.sent)return;f.sent=true;
   try{await addBook(f);tab=f.s;view='S';find=false;close()}catch(e){console.warn(e);f.sent=false;$('fe').textContent='保存できませんでした。スマホの空き容量を見てください。'}},
  buy(){cur.s='unread';tab='unread';open(cur);draw()},
- undo(){const b=cur,k=lateK,d=k||today();b.days=b.days.filter(x=>x!==d);b.page=b.prev??before;b.s=b.was||b.s;delete b.was;delete b.ink?.[d];if(k){cur=null;mode='';lateK='';draw();drawDay(k)}else{open(b);draw()}},
- fin(){const b=cur;b.s='done';b.done=[...b.days].sort().pop();if(b.page>b.total&&b.total)b.total=b.page;else if(b.total)b.page=b.total;delete b.was;mode='';tab='done';fresh=false;drawCard();draw()},
+ undo(){const b=cur,k=lateK,d=k||today();b.days=b.days.filter(x=>x!==d);b.page=b.prev??before;if(!b.days.length)b.s=b.was||b.s;delete b.was;delete b.ink?.[d];if(k){cur=null;mode='';lateK='';draw();drawDay(k)}else{open(b);draw()}},
+ fin(){const b=cur;b.pf=b.page;b.s='done';b.done=[...b.days].sort().pop();if(b.page>b.total&&b.total)b.total=b.page;else if(b.total)b.page=b.total;delete b.was;mode='';tab='done';fresh=false;drawCard();draw()},
  total(){mode='total';buf='';drawCard()},rmno(){rmBack()},rmok(){const{b,k}=rm;b.days=b.days.filter(x=>x!==k);delete b.ink?.[k];if(b.done===k)b.done=[...b.days].sort().pop()||'';if(k===today()){delete b.was;delete b.prev}rmBack()},
  tdone(){if(lateK){mode='page';buf='';before=cur.page;drawCard()}else open(cur)},
  menu(){show(top('設定')+`<div class="scr"><h3>控え</h3><p id="bm" role="status">${esc(bkText())}</p>${cfg.token?`<button class="big" data-do="bnow">いま控える</button><p>置き場所：${cfg.who==='test'?'おためし':'本番'}　本 ${books.length}冊</p><button class="lnk" data-do="bdel">控えの鍵を消す</button>`:`<label>控えの鍵<input id="bt" type="password" autocomplete="off" spellcheck="false"></label><div>${seg('who',cfg.who,[['main','本番'],['test','おためし']])}</div><p class="note">ためしに使うスマホは「おためし」にします。本番の記録と混ざりません。</p><button class="big" data-do="bset">控えをつなぐ</button>`}
@@ -352,11 +352,11 @@ document.addEventListener('click',e=>{
  if(e.target===$('ov'))return close();
  const t=e.target.closest('button');if(!t)return;const d=t.dataset;
  if(d.do)DO[d.do]();else if(d.n)type(d.n);else if(d.open)open(books[d.open]);else if(d.front){front=books[d.front];draw()}
- else if(d.tab){tab=d.tab;draw()}else if(d.day)drawDay(d.day);else if(d.late){const b=books[d.late];b.days.push(d.k);(b.ink??={})[d.k]=stampOf();b.was=b.s;b.prev=b.page;cur=b;lateK=d.k;mode='page';buf='';before=b.page;fresh=true;draw();drawCard()}
+ else if(d.tab){tab=d.tab;draw()}else if(d.day)drawDay(d.day);else if(d.late){const b=books[d.late];b.days.push(d.k);(b.ink??={})[d.k]=stampOf();if(b.s==='done'){if(b.done&&d.k>b.done)b.done=d.k;draw();return drawDay(d.k)}b.was=b.s;b.prev=b.page;b.s='read';front=b;cur=b;lateK=d.k;mode='page';buf='';before=b.page;fresh=true;draw();drawCard()}
  else if(d.ink){ink=+d.ink;inkOpen=false;drawCard()}
  else if(d.sort){sort=d.sort;draw();$('shelf').scrollTop=0}else if(d.sr)$('sr').value=d.sr;
  else if(d.fs){keep();form.s=d.fs;const y=document.querySelector('.scr').scrollTop;drawForm();document.querySelector('.scr').scrollTop=y}
- else if(d.rm)askRm(books[d.rm],d.k,'day');else if(d.st)askRm(cur,d.st,'card');
+ else if(d.more)drawDay(d.more,true);else if(d.rm)askRm(books[d.rm],d.k,'day');else if(d.st)askRm(cur,d.st,'card');
  else if(d.who){cfg.who=d.who;for(const x of document.querySelectorAll('[data-who]'))x.setAttribute('aria-pressed',x===t)}
  else if(d.sm){scanMode=d.sm;drawScan()}else if(d.sto){scanTo=d.sto;for(const x of document.querySelectorAll('[data-sto]'))x.setAttribute('aria-pressed',x===t)}
  else if(t.id==='fopen'){find=true;fq=$('fq').value='';draw();$('fq').focus()}else if(t.id==='fx'){find=false;draw()}
@@ -374,7 +374,7 @@ addEventListener('online',()=>sync());addEventListener('offline',()=>status());
 document.addEventListener('keydown',e=>{if($('ov').hidden||e.target.matches('input')&&e.key!=='Escape')return;if(e.key==='Escape')close();else if(mode&&/^\d$/.test(e.key))type(e.key);else if(mode&&e.key==='Backspace')type('x')});
 (async()=>{
  try{const[s,c,m]=await Promise.all([get('kv','state'),get('kv','cfg'),get('kv','bk')]);if(c)cfg={...cfg,...c};if(m)bk={...bk,...m};
-  if(s){books=(s.books||[]).map(whole);del=s.del||{};for(const b of books)if(b.u)snap.set(b.id,bj(b));ink=INK[s.ink]?s.ink:0;sort=s.sort==='by'?'by':'kana';front=books.find(b=>b.id===s.front)||null;last=JSON.stringify(state())}
+  if(s){books=(s.books||[]).map(whole);del=s.del||{};for(const b of books){if(b.u)snap.set(b.id,bj(b));if(b.s!=='done'&&!b.days.length&&b.total>0&&b.page===b.total){b.page=0;delete b.prev}}ink=INK[s.ink]?s.ink:0;sort=s.sort==='by'?'by':'kana';front=books.find(b=>b.id===s.front)||null;last=JSON.stringify(state())}
   if(books.length&&!books.some(b=>b.s==='unread'))tab=books.some(b=>b.s==='done')?'done':'want';ready=true;draw();status();sync();navigator.storage?.persist?.().catch(()=>{});
  }catch(e){console.warn(e);$('hero').innerHTML='<p class="none">記録を読み込めませんでした。アプリを閉じて、開き直してください。</p>'}
 })();
